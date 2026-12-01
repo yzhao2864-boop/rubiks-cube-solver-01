@@ -277,12 +277,86 @@ function buildG1Tails() {
   return { head, key, path, next };
 }
 
-// A truncated exact BFS on (twist, flip, slice), quotienting by the H8
-// symmetries that preserve the flip convention. Two bits distinguish
-// distances <=6, 7, 8, and >8. The last layer never needs a frontier.
+// A truncated exact BFS on 16-fold D4h (flipSliceSym x twist):
+// 64,430 flipSlice sym-classes x 2,187 twists = 140.9M states (33.6 MB at 2 bits).
+// Two bits distinguish distances <=6, 7, 8, and >=9.
+function buildFlipSliceSym() {
+  const N_FS = N_FLIP * N_SLICE;
+  const cnk = Array.from({ length: 13 }, () => new Int32Array(5));
+  for (let n = 0; n <= 12; n++) {
+    cnk[n][0] = 1;
+    for (let k = 1; k <= 4; k++) cnk[n][k] = k > n ? 0 : cnk[n - 1][k - 1] + cnk[n - 1][k];
+  }
+  const scEp = new Int8Array(12), scEo = new Int8Array(12);
+  const tEp = new Int8Array(12), tEo = new Int8Array(12);
+  const rEp = new Int8Array(12), rEo = new Int8Array(12);
+  const symEp = T.symCube.map((c) => Int8Array.from(c.ep));
+  const symEo = T.symCube.map((c) => Int8Array.from(c.eo));
+  const symInv = T.symInv;
+
+  function setFS(fl, sl) {
+    let a = sl, x = 3, p = 0;
+    for (let j = 0; j <= 11; j++) {
+      const c = cnk[11 - j][x + 1];
+      if (a >= c) { scEp[j] = 8 + (3 - x); a -= c; x--; }
+      else scEp[j] = p++;
+    }
+    let par = 0, f = fl;
+    for (let i = 10; i >= 0; i--) { const o = f & 1; f >>>= 1; scEo[i] = o; par ^= o; }
+    scEo[11] = par;
+  }
+  function getFS(ep, eo) {
+    let a = 0, x = 0;
+    for (let j = 11; j >= 0; j--) if (ep[j] >= 8) { a += cnk[11 - j][x + 1]; x++; }
+    let fl = 0;
+    for (let i = 0; i <= 10; i++) fl = (fl << 1) | eo[i];
+    return fl * N_SLICE + a;
+  }
+
+  const fsToSym = new Int32Array(N_FS).fill(-1);
+  const fsRep = [];
+  const fsSelfSym = [];
+  for (let idx = 0; idx < N_FS; idx++) {
+    if (fsToSym[idx] !== -1) continue;
+    const cls = fsRep.length;
+    fsRep.push(idx);
+    const fl = (idx / N_SLICE) | 0;
+    setFS(fl, idx - fl * N_SLICE);
+    let mask = 0;
+    for (let s = 0; s < 16; s++) {
+      const saep = symEp[s], saeo = symEo[s], sbep = symEp[symInv[s]], sbeo = symEo[symInv[s]];
+      for (let i = 0; i < 12; i++) { const f = scEp[i]; tEp[i] = saep[f]; tEo[i] = (saeo[f] + scEo[i]) & 1; }
+      for (let i = 0; i < 12; i++) { const f = sbep[i]; rEp[i] = tEp[f]; rEo[i] = (tEo[f] + sbeo[i]) & 1; }
+      const j = getFS(rEp, rEo);
+      if (j === idx) mask |= 1 << s;
+      if (fsToSym[j] === -1) fsToSym[j] = (cls << 4) | symInv[s];
+    }
+    fsSelfSym.push(mask);
+  }
+  T.fsToSym = fsToSym;
+  return { fsRep: Uint32Array.from(fsRep), fsSelfSym: Uint16Array.from(fsSelfSym) };
+}
+
 function buildG1Bands() {
-  const bands = new Uint8Array(Math.ceil(T.nTwistSym8 * N_FLIP * N_SLICE / 4));
+  const { fsRep, fsSelfSym } = buildFlipSliceSym();
+  const nFS = fsRep.length;
+  const bands = new Uint8Array(Math.ceil((nFS * N_TWIST) / 4));
   bands[0] = 1;
+  const flipMove = T.flipMove, sliceMove = T.sliceMove, twistMove = T.twistMove, twistConj = T.twistConj;
+  const fsToSym = T.fsToSym;
+
+  const fsNextCls = new Uint16Array(nFS * 18);
+  const fsNextSym = new Uint8Array(nFS * 18);
+  for (let cls = 0; cls < nFS; cls++) {
+    const raw = fsRep[cls], fl = (raw / N_SLICE) | 0, sl = raw - fl * N_SLICE;
+    const fOff = fl * 18, sOff = sl * 18, base = cls * 18;
+    for (let m = 0; m < 18; m++) {
+      const code = fsToSym[flipMove[fOff + m] * N_SLICE + sliceMove[sOff + m]];
+      fsNextCls[base + m] = code >>> 4;
+      fsNextSym[base + m] = code & 15;
+    }
+  }
+
   let frontier = Uint32Array.of(0);
   for (let d = 1; d <= 8; d++) {
     const tag = Math.max(1, d - 5);
@@ -302,21 +376,18 @@ function buildG1Bands() {
       }
       return true;
     }
-    for (const idx of frontier) {
-      const pair = (idx / N_SLICE) | 0;
-      const tOff = T.twistRep8[pair >>> 11] * 18;
-      const fOff = (pair & 2047) * 18, sOff = (idx % N_SLICE) * 18;
+    for (let fi = 0; fi < frontier.length; fi++) {
+      const idx = frontier[fi];
+      const fsCls = (idx / N_TWIST) | 0, tw = idx - fsCls * N_TWIST;
+      const fsOff = fsCls * 18, tOff = tw * 18;
       for (let m = 0; m < 18; m++) {
-        const code = T.twistToSym8[T.twistMove[tOff + m]];
-        const row = code >>> 4, sym = code & 15;
-        const fl = T.flipConj8[T.flipMove[fOff + m] * 16 + sym];
-        const sl = T.sliceConj[T.sliceMove[sOff + m] * 16 + sym];
-        if (!mark(phase1Key(row, fl, sl))) continue;
-        // One representative twist may admit several equivalent edge frames.
-        let mask = T.twistSelfSym8[row] & ~1;
+        const nCls = fsNextCls[fsOff + m], sym = fsNextSym[fsOff + m];
+        const nTw = twistConj[twistMove[tOff + m] * 16 + sym];
+        if (!mark(nCls * N_TWIST + nTw)) continue;
+        let mask = fsSelfSym[nCls] & ~1;
         while (mask) {
           const s = 31 - Math.clz32(mask & -mask);
-          mark(phase1Key(row, T.flipConj8[fl * 16 + s], T.sliceConj[sl * 16 + s]));
+          mark(nCls * N_TWIST + twistConj[nTw * 16 + s]);
           mask &= mask - 1;
         }
       }
@@ -328,9 +399,9 @@ function buildG1Bands() {
 
 const BAND_MIN_DISTANCE = [9, 0, 7, 8];
 
-function g1Band(tw, fl, sl) {
-  const code = T.twistToSym8[tw], s = code & 15;
-  const idx = phase1Key(code >>> 4, T.flipConj8[fl * 16 + s], T.sliceConj[sl * 16 + s]);
+export function g1Band(tw, fl, sl) {
+  const code = T.fsToSym[fl * N_SLICE + sl];
+  const idx = (code >>> 4) * N_TWIST + T.twistConj[tw * 16 + (code & 15)];
   return (T.g1Bands[idx >>> 2] >>> ((idx & 3) * 2)) & 3;
 }
 
@@ -1147,6 +1218,8 @@ export function searchDepth(state, d1, sharedBest, nodeLimit = Infinity, maxD2 =
   const cornerPrun = T.cornerPrun;
   const cpermSlicePrun = T.cpermSlicePrun;
   const epermSlicePrun = T.epermSlicePrun;
+  const fsToSym = T.fsToSym;
+  const g1Bands = T.g1Bands;
 
   const path = state.path;
   const stTwist = state.stTwist;
@@ -1180,7 +1253,10 @@ export function searchDepth(state, d1, sharedBest, nodeLimit = Infinity, maxD2 =
 
     const tSym = twistToSym[state.twist0];
     const tSym8 = twistToSym8[state.twist0];
+    const fsCode0 = fsToSym[state.flip0 * N_SLICE + state.slice0];
+    const g1Idx0 = (fsCode0 >>> 4) * N_TWIST + twistConj[state.twist0 * 16 + (fsCode0 & 15)];
     const d1Root = Math.max(
+      BAND_MIN_DISTANCE[(g1Bands[g1Idx0 >>> 2] >>> ((g1Idx0 & 3) * 2)) & 3],
       twistFlipPrun[(tSym8 >>> 4) * N_FLIP + flipConj8[state.flip0 * 16 + (tSym8 & 15)]],
       twistSlicePrun[(tSym >>> 4) * N_SLICE + sliceConj[state.slice0 * 16 + (tSym & 15)]],
       sliceFlipPrun[state.slice0 * N_FLIP + state.flip0]
@@ -1403,7 +1479,9 @@ export function searchDepth(state, d1, sharedBest, nodeLimit = Infinity, maxD2 =
     const ns = sliceMove[stSlice[depth] * 18 + m];
 
     if (togoChild >= TAIL_DEPTH && togoChild <= 8) {
-      const band = g1Band(nt, nf, ns);
+      const fsCode = fsToSym[nf * N_SLICE + ns];
+      const g1Idx = (fsCode >>> 4) * N_TWIST + twistConj[nt * 16 + (fsCode & 15)];
+      const band = (g1Bands[g1Idx >>> 2] >>> ((g1Idx & 3) * 2)) & 3;
       if (!band || band > togoChild - 5) continue;
     } else {
       const tSym8 = twistToSym8[nt];
@@ -1477,53 +1555,78 @@ export function solve(cube, { maxLength = 22, nodes = 10_000_000, first = false,
 
 // Join a short forward walk with every exact six-turn G1 suffix. For these
 // offsets the remaining middle word fits in the exact phase-two reverse ball.
+// Optimized with cornerPrun pruning in the forward walk and lazy edge/slice updates.
 export function joinShortMiddle(state, depth, best, budget) {
   const tails = T.tails, route = state.path;
   const start = depth - TAIL_DEPTH;
+  const twistMove = T.twistMove, flipMove = T.flipMove, sliceMove = T.sliceMove, cpermMove = T.cpermMove;
+  const frtobrMove = T.frtobrMove, uEdgesMove = T.uEdgesMove, dEdgesMove = T.dEdgesMove;
+  const fsToSym = T.fsToSym, twistConj = T.twistConj, g1Bands = T.g1Bands;
+  const cpermToSym = T.cpermToSym, cornerPrun = T.cornerPrun;
+  const cpermSlicePrun = T.cpermSlicePrun, slicePermConj = T.slicePermConj;
+  const p2Tails = T.p2Tails;
+  const head = tails.head, keyArr = tails.key, pathArr = tails.path, nextArr = tails.next;
   let visits = 0;
-  function walk(level, last, tw, fl, sl, cp, fr, ue, de) {
-    if (++visits > budget) return;
+
+  function walk(level, last, tw, fl, sl, cp) {
+    if (++visits > budget || depth >= best.len) return;
     if (level === start) {
       const key = phase1Key(tw, fl, sl);
-      for (let i = tails.head[tailBucket(key)]; i; i = tails.next[i]) {
-        if (tails.key[i] !== key) continue;
-        let word = tails.path[i];
+      let chainHead = head[tailBucket(key)];
+      if (!chainHead) return;
+      // Compute fr at `start` once only when bucket is non-empty
+      let frStart = state.frtobr0;
+      for (let j = 0; j < start; j++) frStart = frtobrMove[frStart * 18 + route[j]];
+      for (let i = chainHead; i; i = nextArr[i]) {
+        if (++visits > budget) return;
+        if (keyArr[i] !== key) continue;
+        let word = pathArr[i];
         const first = MOVE_FACE[word & 31];
         if (last !== 6 && (first === last || first === last - 3)) continue;
-        let c = cp, f = fr, u = ue, d = de;
+        let c = cp, f = frStart;
         for (let j = level; j < depth; j++) {
           const m = word & 31;
           word >>>= 5;
           route[j] = m;
-          c = T.cpermMove[c * 18 + m];
-          f = T.frtobrMove[f * 18 + m];
+          c = cpermMove[c * 18 + m];
+          f = frtobrMove[f * 18 + m];
         }
-        const sym = T.cpermToSym[c];
-        if (depth + T.cpermSlicePrun[(sym >>> 4) * 24 + T.slicePermConj[f * 16 + (sym & 15)]] >= best.len) continue;
-        for (let j = level; j < depth; j++) {
+        const sym = cpermToSym[c];
+        if (depth + cpermSlicePrun[(sym >>> 4) * 24 + slicePermConj[f * 16 + (sym & 15)]] >= best.len) continue;
+        let u = state.uEdges0, d = state.dEdges0;
+        for (let j = 0; j < depth; j++) {
           const m = route[j];
-          u = T.uEdgesMove[u * 18 + m];
-          d = T.dEdgesMove[d * 18 + m];
+          u = uEdgesMove[u * 18 + m];
+          d = dEdgesMove[d * 18 + m];
         }
-        const packed = T.p2Tails.path[p2Slot(T.p2Tails, c, mergeUDEdges(u, d), f)];
+        const packed = p2Tails.path[p2Slot(p2Tails, c, mergeUDEdges(u, d), f)];
         if (packed) acceptP2Tail(route, depth, packed, best.len, best);
       }
       return;
     }
     const remaining = depth - level - 1;
-    for (const m of NEXT1[last]) {
-      const t = T.twistMove[tw * 18 + m], e = T.flipMove[fl * 18 + m];
-      const slice = T.sliceMove[sl * 18 + m];
+    const remTotal = best.len - 1 - (level + 1);
+    if (remTotal < 0) return;
+    const nextMoves = NEXT1[last];
+    for (let idx = 0; idx < nextMoves.length; idx++) {
+      const m = nextMoves[idx];
+      const t = twistMove[tw * 18 + m], e = flipMove[fl * 18 + m], slice = sliceMove[sl * 18 + m];
       if (remaining <= 8) {
-        const band = g1Band(t, e, slice);
+        const fsCode = fsToSym[e * N_SLICE + slice];
+        const g1Idx = (fsCode >>> 4) * N_TWIST + twistConj[t * 16 + (fsCode & 15)];
+        const band = (g1Bands[g1Idx >>> 2] >>> ((g1Idx & 3) * 2)) & 3;
         if (!band || band > remaining - 5) continue;
       }
+      const ncp = cpermMove[cp * 18 + m];
+      if (remTotal <= 10) {
+        const cs = cpermToSym[ncp];
+        if (cornerPrun[(cs >>> 4) * N_TWIST + twistConj[t * 16 + (cs & 15)]] > remTotal) continue;
+      }
       route[level] = m;
-      walk(level + 1, MOVE_FACE[m], t, e, slice, T.cpermMove[cp * 18 + m],
-        T.frtobrMove[fr * 18 + m], T.uEdgesMove[ue * 18 + m], T.dEdgesMove[de * 18 + m]);
-      if (visits >= budget) return;
+      walk(level + 1, MOVE_FACE[m], t, e, slice, ncp);
+      if (visits >= budget || depth >= best.len) return;
     }
   }
-  walk(0, 6, state.twist0, state.flip0, state.slice0, state.cperm0,
-    state.frtobr0, state.uEdges0, state.dEdges0);
+  walk(0, 6, state.twist0, state.flip0, state.slice0, state.cperm0);
+  return visits;
 }

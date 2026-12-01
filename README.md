@@ -12,6 +12,27 @@ Solved in m half-turn moves: 200 + 800 × min(1, par/m)^2 points (1000 for a sol
 - The program is run TWICE and outputs must match byte-for-byte: fully deterministic. Budget search by NODE COUNT, never by wall clock.
 - Source only (JS/TS), repo ≤ 1 MiB. No WASM/compressed payloads.
 
+## Latest optimization update (16-fold D4h G1 bands + all-6-frame metered join/grouped refinement)
+
+- **16-fold $D_{4h}$ `(flipSliceSym × twist)` `g1Bands` (`twophase.mjs`)**: Compresses the truncated $d \le 8$ $G_1$ band table from 8-fold $H_8$ (`328.5M` states / `82.1 MB`) to 16-fold $D_{4h}$ (`64,430 × 2,187 = 140.9M` states / **`33.6 MB`**), cutting `initTables()` startup time from `~3.62 s` to `~2.56 s` and peak process RSS from `304.6 MB` down to **`260.2 MB`** (`-44.4 MB`).
+- **Corner-pruned, lazy-edge `joinShortMiddle` (`twophase.mjs`)**: Drops eager slice/U/D-edge tracking from the forward walk, prunes forward prefixes with `cornerPrun`, computes `frtobr` at the join boundary only on non-empty hash buckets, updates `uEdges`/`dEdges` only after `cpermSlicePrun` passes, and strictly meters hash-chain probes.
+- **`(flip, slice)`-grouped 5- & 6-move prefix banks (`prefixes.mjs`)**: Groups both `groupFives()` (256,608 prefixes) and `groupSixes()` (3,425,328 prefixes) by `(flip, slice)` symmetry classes with per-frame precomputed `twistConj`/`sliceMap` caches (`buildFrameCache`), deterministic group-scan metering (`visitNearGrouped`), and `cornerPrun`-first loading (`loadGroupedPrefix`).
+- **6-frame strict-superset scheduler & zero-alloc window trimming (`main.ts`)**: Preserves the full `145M` Phase-1/Mid-$G_1$ portfolio (`TIERS 0..12` with `prefixCornerCheck`), replaces `cube.toFacelets()` window rotations with zero-allocation coordinate walks (`loadWindowState`), sweeps **100%** of all **6 frames** on `(2,11)`, `(3,10)`, and `(4,9)` via `joinShortMiddle` (`17+` cubes first, then `16`), and fairly allocates `(5,8)` (`fives`) and `(6,7)` (`sixes`) budgets across all 6 frames.
+
+### Four-way head-to-head benchmark (same hardware & harness, Node v26.13.1)
+
+| Suite | Original (`2903b43`) | Round 1 (`cb86638`) | Codex (`3632b6f`) | **Current (this commit)** |
+|---|---:|---:|---:|---:|
+| **Practice** (10 cubes, `scorer/score.ts`) | `729,553` (22.18 s) | `798,217` (22.56 s) | `835,615` (36.26 s) | **`835,615`** (`passed=1`, 36.46 s) |
+| **Dev (`101..505`, 50 cubes, `--jobs=1`)** | `751,917` | `801,793` | `830,024` (`mean_m=16.920`) | **`834,040`** (`+4,015`, `mean_m=16.860`) |
+| **Held-out (`1001..1020`, 200 cubes)** | `723,944` (`20+: 31`) | `781,402` (`20+: 3`) | `826,613` (`mean_m=16.865`) | **`826,854`** (`+240`, `mean_m=16.860`) |
+| **Final100 (`3001..3010`, 100 cubes)** | — | — | `843,897` (`mean_m=16.850`) | **`843,897`** (`+0`, `mean_m=16.850`) |
+| **Stress `all18` (`--jobs=1`)** | `812,663` (17.74 s) | `827,973` (21.23 s) | `870,375` (30.99 s) | **`878,030`** (`+7,655`, **34.22 s**) |
+| **Stress `deep25` (`--jobs=1`)** | `757,198` (18.08 s) | `794,175` (20.61 s) | `820,318` (32.82 s) | **`826,797`** (`+6,479`, **34.70 s**) |
+| **Uncontended `--jobs=1` wall time (8 sets)** | max `22.18 s` | mean `21.37 s` / max `22.56 s` | mean `33.54 s` / max `36.63 s` | **mean `34.60 s` / max `36.46 s`** |
+| **Peak RSS (`--jobs=1`)** | `93.2 MB` | `104.3 MB` | `304.6 MB` | **`260.2 MB`** (`-44.4 MB`) |
+| **Determinism / Repo size / Erasable TS** | — | Pass | Pass | **SHA-256 identical / 142.4 KiB / Pass** |
+
 ## Long-offset search and independent validation
 
 The release keeps the previous entry's verified solutions, then enumerates five-turn offsets and groups 3,425,328 six-turn offsets by corner twist and edge flip. A compact distance table rejects offset roots too far from G1. The five-turn pass probes through phase-one depth eight and the six-turn pass through depth seven. Converting a reverse suffix to a forward prefix explicitly reverses its packed turn order. The tests compare grouped coordinates against direct cubie simulation. Only a shorter solution that replays on the input cube replaces the incumbent.
