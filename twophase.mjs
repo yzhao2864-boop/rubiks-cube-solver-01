@@ -1474,3 +1474,56 @@ export function solve(cube, { maxLength = 22, nodes = 10_000_000, first = false,
   }
   return { moves: sharedBest.moves, nodes: totalSpent };
 }
+
+// Join a short forward walk with every exact six-turn G1 suffix. For these
+// offsets the remaining middle word fits in the exact phase-two reverse ball.
+export function joinShortMiddle(state, depth, best, budget) {
+  const tails = T.tails, route = state.path;
+  const start = depth - TAIL_DEPTH;
+  let visits = 0;
+  function walk(level, last, tw, fl, sl, cp, fr, ue, de) {
+    if (++visits > budget) return;
+    if (level === start) {
+      const key = phase1Key(tw, fl, sl);
+      for (let i = tails.head[tailBucket(key)]; i; i = tails.next[i]) {
+        if (tails.key[i] !== key) continue;
+        let word = tails.path[i];
+        const first = MOVE_FACE[word & 31];
+        if (last !== 6 && (first === last || first === last - 3)) continue;
+        let c = cp, f = fr, u = ue, d = de;
+        for (let j = level; j < depth; j++) {
+          const m = word & 31;
+          word >>>= 5;
+          route[j] = m;
+          c = T.cpermMove[c * 18 + m];
+          f = T.frtobrMove[f * 18 + m];
+        }
+        const sym = T.cpermToSym[c];
+        if (depth + T.cpermSlicePrun[(sym >>> 4) * 24 + T.slicePermConj[f * 16 + (sym & 15)]] >= best.len) continue;
+        for (let j = level; j < depth; j++) {
+          const m = route[j];
+          u = T.uEdgesMove[u * 18 + m];
+          d = T.dEdgesMove[d * 18 + m];
+        }
+        const packed = T.p2Tails.path[p2Slot(T.p2Tails, c, mergeUDEdges(u, d), f)];
+        if (packed) acceptP2Tail(route, depth, packed, best.len, best);
+      }
+      return;
+    }
+    const remaining = depth - level - 1;
+    for (const m of NEXT1[last]) {
+      const t = T.twistMove[tw * 18 + m], e = T.flipMove[fl * 18 + m];
+      const slice = T.sliceMove[sl * 18 + m];
+      if (remaining <= 8) {
+        const band = g1Band(t, e, slice);
+        if (!band || band > remaining - 5) continue;
+      }
+      route[level] = m;
+      walk(level + 1, MOVE_FACE[m], t, e, slice, T.cpermMove[cp * 18 + m],
+        T.frtobrMove[fr * 18 + m], T.uEdgesMove[ue * 18 + m], T.dEdgesMove[de * 18 + m]);
+      if (visits >= budget) return;
+    }
+  }
+  walk(0, 6, state.twist0, state.flip0, state.slice0, state.cperm0,
+    state.frtobr0, state.uEdges0, state.dEdges0);
+}

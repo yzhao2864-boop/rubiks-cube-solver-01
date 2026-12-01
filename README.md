@@ -12,6 +12,38 @@ Solved in m half-turn moves: 200 + 800 × min(1, par/m)^2 points (1000 for a sol
 - The program is run TWICE and outputs must match byte-for-byte: fully deterministic. Budget search by NODE COUNT, never by wall clock.
 - Source only (JS/TS), repo ≤ 1 MiB. No WASM/compressed payloads.
 
+## Long-offset search and independent validation
+
+The release keeps the previous entry's verified solutions, then enumerates five-turn offsets and groups 3,425,328 six-turn offsets by corner twist and edge flip. A compact distance table rejects offset roots too far from G1. The five-turn pass probes through phase-one depth eight and the six-turn pass through depth seven. Converting a reverse suffix to a forward prefix explicitly reverses its packed turn order. The tests compare grouped coordinates against direct cubie simulation. Only a shorter solution that replays on the input cube replaces the incumbent.
+
+Each eligible cube visits four frames covering all three physical axes. Each frame gets at most one million DFS nodes for each offset size. Answers still taking 17 or more moves receive a strided sample of offset/depth pairs (4,9), (3,10) and (2,11). These searches join a short forward walk to the six-turn index and recover the middle from the exact G1 reverse table. Every work limit and frame choice is deterministic.
+
+| Frozen release check | Previous entry | Current entry |
+|---|---:|---:|
+| Official practice score | 835,615 | 835,615 |
+| Mean score on 16 fresh ten-cube draws | 823,543.8 | 827,377.8 |
+| Mean solution length in HTM | 17.0375 | 16.9812 |
+| Mean cold seconds per ten cubes | 19.81 | 28.90 |
+
+Both entries solved 160/160. The release shortened 9 answers and tied 151. The mean paired gain was 3,834.0 points per draw. A 20,000-draw bootstrap over ten-cube sets gave a descriptive 95% interval of 1,781 to 6,040. Seeds 219401–219416 were generated after freezing the solver. Their input states had zero overlap with 750 previously generated or practice states. The two versions alternated execution order within the same logical CPU per pair. These scores use the repository generator and checker. The competition's hidden draw remains unmeasured.
+
+The earlier six-frame candidate timed out on a slower pinned CPU. On that input the released version solved 10/10 in 46.67 s. The longest final holdout draw took 33.55 s. Across all reported final checks, the largest elapsed time was 48.02 s and peak process commit was 289.1 MiB under a 512 MiB limit. These local measurements include startup. Some checks exceeded the historical 40 s engineering target. The contest cutoff is 60 s. Output hashes matched across Node 22.16 and 22.18 on practice and two fresh draws. A separate ten-cube sample drawn directly from legal cubie permutations and orientations solved 10/10 in 25.55 s, with lengths from 17 to 19 HTM.
+
+On the first four fresh draws, the original optimization branch at cb86638 averaged 776,348 points and the release averaged 836,557.
+
+A four-draw control increased the previous main search budget from 145M to 285M. It averaged 832,930 points in 33.61 s, against 831,861 in 27.99 s for the release on those draws. The four draws came from the earlier evaluation. They are outside the fresh 16-draw mean.
+
+Per-cube results and output hashes are in [the paired run log](benchmarks/v3-pairs.jsonl). Aggregate scores, the control and stress results are in [the validation summary](benchmarks/v3-validation.json).
+
+Reproduce a fresh-set comparison from the repository root with Node 22.18. Use the parent commit in a separate checkout for the previous solver.
+
+```sh
+node search-check.mjs
+node gen-sets.mjs 219401 219402
+node bench.mjs main.ts sets/219401 sets/219402
+git archive --format=zip --output=solver-entry.zip HEAD -- main.ts cube.mjs twophase.mjs transforms.mjs prefixes.mjs LICENSE NOTICE
+```
+
 ## Incumbent-preserving refinement
 
 The first portfolio keeps the previous depth limits, traversal order and node accounting. It precomputes the six coordinates of each inverse prefix once. For a cube C and premove word P, the root is inverse(P) times inverse(C). A verified solution for C supplies the right multiplication map for every coordinate, across every prefix in the same frame.

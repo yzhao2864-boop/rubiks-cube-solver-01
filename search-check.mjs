@@ -1,8 +1,8 @@
 // Regression checks for the reverse tables and for pausing inside a suffix.
 import assert from 'node:assert/strict';
 import { Cube } from './cube.mjs';
-import { createSearchState, resetSearchState, rootLowerBounds, searchDepth } from './twophase.mjs';
-import { buildPrefixes, buildRightMaps, loadPrefix, unpackPrefix } from './prefixes.mjs';
+import { createSearchState, joinShortMiddle, resetSearchState, rootLowerBounds, searchDepth } from './twophase.mjs';
+import { buildPrefixes, buildRightMaps, groupSixes, visitNearSixes, loadSix, nearBand, loadPrefix, unpackPrefix } from './prefixes.mjs';
 import { invertMoves } from './transforms.mjs';
 
 const g1Moves = [0, 1, 2, 4, 7, 9, 10, 11, 13, 16];
@@ -82,7 +82,7 @@ const child = createSearchState(new Cube());
 const cols = ['twist0', 'flip0', 'slice0', 'cperm0', 'frtobr0', 'uEdges0', 'dEdges0'];
 const solution = Array.from({ length: 17 }, () => draw(18));
 const maps = buildRightMaps(solution);
-for (const k of [1, 2, 3, 4]) {
+for (const k of [1, 2, 3, 4, 5]) {
   const bank = buildPrefixes(k);
   for (let sample = 0; sample < 120; sample++) {
     const i = draw(bank.paths.length);
@@ -93,4 +93,61 @@ for (const k of [1, 2, 3, 4]) {
   }
 }
 
-console.log('Prefix coordinate composition passed for all four offset depths.');
+// A tail and a prefix have different bit orders. Compare the grouped
+// six-move coordinates against a separate cubie simulation in both frames.
+const sixes = groupSixes(), identity = createSearchState(new Cube());
+for (let sample = 0; sample < 3000; sample++) {
+  const group = draw(sixes.group.length);
+  const first = group ? sixes.stop[group - 1] : 0;
+  const i = first + draw(sixes.stop[group] - first);
+  const pair = sixes.group[group], moves = unpackPrefix(sixes, i);
+  const inverse = new Cube().apply(invertMoves(moves));
+  resetSearchState(child, inverse);
+  assert.equal(pair, child.twist0 * 2048 + child.flip0);
+  assert.equal(sixes.slice[i], child.slice0);
+  loadSix(state, sixes.paths[i], maps[0][pair >>> 11], maps[1][pair & 2047], maps, identity);
+  resetSearchState(child, inverse.apply(solution));
+  for (const name of cols) assert.equal(state[name], child[name]);
+}
+const fives = buildPrefixes(5);
+for (let sample = 0; sample < 1000; sample++) {
+  const i = draw(fives.paths.length);
+  loadPrefix(state, fives, i, maps);
+  const lower = rootLowerBounds(state).d1Root;
+  const band = nearBand(fives, i, maps);
+  assert.equal(!!band, lower <= 8);
+}
+let witnessed = 0;
+visitNearSixes(sixes, maps, (i, tw, fl) => {
+  const cubie = new Cube().apply(invertMoves(unpackPrefix(sixes, i))).apply(solution);
+  resetSearchState(child, cubie);
+  assert.equal(tw, child.twist0);
+  assert.equal(fl, child.flip0);
+  assert.ok(rootLowerBounds(child).d1Root <= 7);
+  return ++witnessed < 64;
+});
+assert.equal(witnessed, 64);
+console.log('Five- and six-move prefix mapping and G1 membership passed.');
+
+for (let depth = 6; depth <= 11; depth++) {
+  const outside = [3, 6, 12, 15];
+  for (let sample = 0; sample < 5; sample++) {
+    const prefix = [];
+    for (let k = 0; k < depth; k++) {
+      let m, last = prefix.length ? Math.floor(prefix.at(-1)/3) : 6;
+      do {
+        m = k+1 === depth ? outside[draw(4)] : draw(18);
+      } while (last !== 6 && (Math.floor(m/3) === last || Math.floor(m/3) === last-3));
+      prefix.push(m);
+    }
+    const path = [...prefix, ...Array.from({length: 4}, () => g1Moves[draw(10)])];
+    const cube = new Cube().apply(invertMoves(path));
+    const expected = runDepth(cube, depth, path.length, Infinity);
+    resetSearchState(state, cube);
+    const best = {len: path.length+1, moves: null};
+    joinShortMiddle(state, depth, best, Infinity);
+    assert.equal(best.len, expected.moves.length);
+    assert.ok(best.moves && cube.clone().apply(best.moves).isSolved());
+  }
+}
+console.log('Six-turn joins agree with the general solver at phase-one depths 6 through 11.');

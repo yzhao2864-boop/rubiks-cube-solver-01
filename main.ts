@@ -1,14 +1,14 @@
 // Rubik's Cube solver for make.fun's rubiks-cube-solver-01:
 // 16-fold D4h symmetry-reduced Kociemba Two-Phase + exact 8-corner HTM PDB,
-// Mid-G1 Offset-k Two-Phase (k=0..4 canonical non-G1 prefix/postfix sweeps)
+// Mid-G1 two-phase search with canonical offsets through six turns
 // driven by a global deterministic node-metered portfolio scheduler.
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Cube, moveName } from './cube.mjs';
-import { initTables, createSearchState, searchDepth, searchUpTo } from './twophase.mjs';
+import { initTables, createSearchState, joinShortMiddle, searchDepth, searchUpTo } from './twophase.mjs';
 import { ROTATIONS, rotateFacelets, unmapMoves, inverseCube, invertMoves, computeFaceMap } from './transforms.mjs';
 
-import { buildPrefixes, buildRightMaps, loadPrefix, unpackPrefix } from './prefixes.mjs';
+import { buildPrefixes, buildRightMaps, nearBand, groupSixes, visitNearSixes, loadSix, loadPrefix, unpackPrefix } from './prefixes.mjs';
 
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
@@ -352,6 +352,68 @@ for (const job of active) {
   }
 }
 for (const job of jobs) shortenWindows(job);
+
+function refineLongOffsets(jobs: Job[]): void {
+  const sixes = groupSixes();
+  const identity = createSearchState(new Cube());
+  const fives = buildPrefixes(5);
+  // Visit every physical axis before taking a second direction on one.
+  // Rotate the direction and the extra frame across cubes deterministically.
+  // The cap includes all DFS nodes spent on matching offsets within a frame.
+  for (const [index, job] of jobs.entries()) {
+    const first = index % 3, flip = index % 2;
+    const frames = [0, 1, 2, 3].map(step => {
+      const axis = (first + step) % 3;
+      const inverse = (flip + step) % 2;
+      return job.axes[axis * 2 + inverse];
+    });
+    for (const ax of frames) {
+      if (job.best!.length <= 15) break;
+      const map = mapsFor(job, ax);
+      let credit = 1_000_000;
+      visitNearSixes(sixes, map, (i: number, tw: number, fl: number) => {
+        loadSix(scratchState, sixes.paths[i], tw, fl, map, identity);
+        const best = { len: job.best!.length - 6, moves: null as number[] | null };
+        credit -= 1 + searchUpTo(scratchState, 7, best, Math.min(1500, credit));
+        if (best.moves) acceptCandidate(job, ax, unpackPrefix(sixes, i), best.moves);
+        return job.best!.length > 15 && credit > 0;
+      });
+    }
+
+    for (const ax of frames) {
+      if (job.best!.length <= 15) break;
+      const map = mapsFor(job, ax);
+      let credit = 1_000_000;
+      for (let i = 0; i < fives.paths.length && credit > 0 && job.best!.length > 15; i++) {
+        if (!nearBand(fives, i, map)) continue;
+        loadPrefix(scratchState, fives, i, map);
+        const best = { len: job.best!.length - 5, moves: null as number[] | null };
+        credit -= 1 + searchUpTo(scratchState, 8, best, Math.min(2000, credit));
+        if (best.moves) acceptCandidate(job, ax, unpackPrefix(fives, i), best.moves);
+      }
+    }
+
+    // A rotating stride distributes a fixed sample across move words and
+    // frames. Concentrate these deeper joins on answers still at 17+ turns.
+    const stride = 17;
+    for (const [offset, depth] of [[4, 9], [3, 10], [2, 11]]) {
+      const bank = banks[offset - 1];
+      for (let frame = 0; frame < frames.length && job.best!.length > 16; frame++) {
+        const ax = frames[frame];
+        const map = mapsFor(job, ax);
+        for (let i = frame % stride; i < bank.paths.length && job.best!.length > 16; i += stride) {
+          loadPrefix(scratchState, bank, i, map);
+          const best = { len: job.best!.length - offset, moves: null as number[] | null };
+          joinShortMiddle(scratchState, depth, best, 10_000);
+          if (best.moves) acceptCandidate(job, ax, unpackPrefix(bank, i), best.moves);
+        }
+      }
+    }
+  }
+}
+
+const remainingJobs = jobs.filter(job => job.best && job.best.length > 15);
+if (remainingJobs.length) refineLongOffsets(remainingJobs);
 
 for (const job of jobs) {
   mkdirSync(join(O, job.id), { recursive: true });
