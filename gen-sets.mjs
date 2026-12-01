@@ -14,30 +14,35 @@ function mulberry32(a) {
   };
 }
 
-for (const seedArg of process.argv.slice(2)) {
+const args = process.argv.slice(2);
+const profile = args.find(a => a.startsWith('--profile='))?.slice(10) ?? 'standard';
+if (!['standard', 'all16', 'all18', 'unordered'].includes(profile)) throw new Error('Unknown scramble profile');
+for (const seedArg of args.filter(a => !a.startsWith('--profile='))) {
+  if (!/^\d+$/.test(seedArg)) throw new Error('Expected a numeric seed');
+  const dir = `sets/${profile === 'standard' ? '' : profile + '-'}${seedArg}`;
   const rand = mulberry32(Number(seedArg));
   const int = (lo, hi) => lo + Math.floor(rand() * (hi - lo + 1));
   const keys = {};
   for (let k = 1; k <= 10; k++) {
     const id = 'i' + String(k).padStart(3, '0');
     for (;;) {
-      const L = int(16, 18);
+      const L = profile === 'all16' ? 16 : profile === 'all18' ? 18 : int(16, 18);
       const moves = [];
       let last = -1;
       while (moves.length < L) {
         const m = int(0, 17);
         const face = (m / 3) | 0;
-        if (last !== -1 && (face === last || face === last - 3)) continue;
+        if (last !== -1 && (face === last || (profile !== 'unordered' && face === last - 3))) continue;
         moves.push(m); last = face;
       }
       const cube = new Cube().apply(moves);
       if (cube.isSolved()) continue;
-      mkdirSync(`sets/${seedArg}/input/${id}`, { recursive: true });
-      writeFileSync(`sets/${seedArg}/input/${id}/cube.txt`, cube.toFacelets() + '\n');
+      mkdirSync(`${dir}/input/${id}`, { recursive: true });
+      writeFileSync(`${dir}/input/${id}/cube.txt`, cube.toFacelets() + '\n');
       keys[id] = { L, par: L - 2 };
       break;
     }
   }
-  writeFileSync(`sets/${seedArg}/keys.json`, JSON.stringify(keys, null, 2));
-  console.log('generated set', seedArg);
+  writeFileSync(`${dir}/keys.json`, JSON.stringify(keys, null, 2));
+  console.log('generated', dir);
 }

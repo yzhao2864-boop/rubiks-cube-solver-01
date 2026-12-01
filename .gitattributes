@@ -1,0 +1,2 @@
+# The practice scorer hashes the reference bytes recorded in manifest.json.
+practice/**/cube.txt text eol=lf
